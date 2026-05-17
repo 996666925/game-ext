@@ -1,6 +1,30 @@
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_macro_input, Data, DeriveInput, Ident, Token, Type};
+use syn::{parse_macro_input, Data, DeriveInput, Ident, Token, Type, Lit, MetaNameValue};
+
+/// Parse `#[proxy(name = "CustomName")]` attribute to extract the custom name.
+fn parse_proxy_name(attrs: &[syn::Attribute]) -> Option<String> {
+    for attr in attrs {
+        if attr.path().is_ident("proxy") {
+            let result = attr.parse_args_with(|input: &syn::parse::ParseBuffer| {
+                let nv: MetaNameValue = input.parse()?;
+                if nv.path.is_ident("name") {
+                    if let syn::Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) = &nv.value {
+                        Ok(s.value())
+                    } else {
+                        Err(syn::Error::new_spanned(&nv.value, "expected a string literal"))
+                    }
+                } else {
+                    Err(syn::Error::new_spanned(&nv.path, "expected `name`"))
+                }
+            });
+            if let Ok(name) = result {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
 
 /// Convert CamelCase to SCREAMING_SNAKE_CASE.
 /// e.g. "Idle" -> "IDLE", "JumpAttack" -> "JUMP_ATTACK"
@@ -33,11 +57,12 @@ fn parse_godot_via(attrs: &[syn::Attribute]) -> Option<Type> {
     None
 }
 
-/// Derive macro that generates a Godot constants class from an enum.
+/// Attribute macro that generates a Godot constants class from an enum,
+/// and automatically adds common derives.
 ///
 /// Given:
 /// ```ignore
-/// #[derive(GodotConstants)]
+/// #[godot_constants]
 /// #[godot(via = i32)]
 /// pub enum PlayerState {
 ///     Idle = 0,
@@ -45,23 +70,78 @@ fn parse_godot_via(attrs: &[syn::Attribute]) -> Option<Type> {
 /// }
 /// ```
 ///
-/// Generates:
+/// Expands to:
 /// ```ignore
+/// #[derive(GodotConvert, Var, Export, Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// #[godot(via = i32)]
+/// pub enum PlayerState {
+///     Idle = 0,
+///     Run = 1,
+/// }
+///
 /// #[derive(GodotClass)]
 /// #[class(init, base = Object)]
-/// pub struct PlayerStateConstants;
+/// pub struct PlayerStateEnum;
 ///
 /// #[godot_api]
-/// impl PlayerStateConstants {
+/// impl PlayerStateEnum {
 ///     #[constant]
 ///     pub const IDLE: i32 = PlayerState::Idle as i32;
 ///     #[constant]
 ///     pub const RUN: i32 = PlayerState::Run as i32;
 /// }
 /// ```
-#[proc_macro_derive(GodotConstants, attributes(godot))]
-pub fn derive_godot_constants(input: TokenStream) -> TokenStream {
+/// Derive macro for the `Proxy` trait.
+///
+/// Automatically generates `fn name() -> &'static str` and `fn proxy_name(&self) -> &str`
+/// using the struct's type name.
+///
+/// By default, the proxy name is the struct's identifier (e.g. `GameProxy` → `"GameProxy"`).
+/// You can customize the name with `#[proxy(name = "CustomName")]`.
+///
+/// # Example
+///
+/// ```ignore
+/// #[derive(Proxy)]
+/// struct GameProxy {
+///     score: i32,
+/// }
+/// // Generates:
+/// // impl Proxy for GameProxy {
+/// //     fn name() -> &'static str { "GameProxy" }
+/// //     fn proxy_name(&self) -> &str { "GameProxy" }
+/// // }
+///
+/// #[derive(Proxy)]
+/// #[proxy(name = "MyCustomProxy")]
+/// struct OtherProxy {}
+/// // Generates:
+/// // impl Proxy for OtherProxy {
+/// //     fn name() -> &'static str { "MyCustomProxy" }
+/// //     fn proxy_name(&self) -> &str { "MyCustomProxy" }
+/// // }
+/// ```
+#[proc_macro_derive(Proxy, attributes(proxy))]
+pub fn derive_proxy(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    let struct_name = &input.ident;
+
+    let name_str = parse_proxy_name(&input.attrs)
+        .unwrap_or_else(|| struct_name.to_string());
+
+    let expanded = quote! {
+        impl ::game_ext::pure_mvc::Proxy for #struct_name {
+            fn name() -> &'static str { #name_str }
+            fn proxy_name(&self) -> &str { #name_str }
+        }
+    };
+
+    TokenStream::from(expanded)
+}
+
+#[proc_macro_attribute]
+pub fn godot_constants(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
 
     let enum_name = &input.ident;
     let vis = &input.vis;
@@ -73,7 +153,7 @@ pub fn derive_godot_constants(input: TokenStream) -> TokenStream {
     // Collect enum variants
     let variants = match &input.data {
         Data::Enum(data) => &data.variants,
-        _ => panic!("GodotConstants can only be derived for enums"),
+        _ => panic!("godot_constants can only be applied to enums"),
     };
 
     // Generate constant definitions for each variant
@@ -91,6 +171,20 @@ pub fn derive_godot_constants(input: TokenStream) -> TokenStream {
         .collect();
 
     let expanded = quote! {
+        #[derive(
+            ::godot::prelude::GodotConvert,
+            ::godot::prelude::Var,
+            ::godot::prelude::Export,
+            Default,
+            Clone,
+            Copy,
+            Debug,
+            PartialEq,
+            Eq,
+            Hash,
+        )]
+        #input
+
         #[derive(::godot::prelude::GodotClass)]
         #[class(init, base = Object)]
         #vis struct #struct_name;

@@ -1,13 +1,13 @@
-use game_ext::GodotConstants;
-use godot::prelude::*;
+use game_ext::godot_constants;
 
-#[derive(GodotConvert, Var, Export, GodotConstants, Debug, Clone, Copy, PartialEq, Eq)]
+#[godot_constants]
 #[godot(via = i32)]
 pub enum PlayerState {
-    Idle = 0,
-    Run = 1,
-    Jump = 2,
-    Attack = 3,
+    #[default]
+    Idle,
+    Run,
+    Jump,
+    Attack,
 }
 
 // Test: PlayerStateConstants should be generated with the right constants

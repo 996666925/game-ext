@@ -1,8 +1,6 @@
-[package]
-name = "game-ext"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-godot = "0.5"
-game-ext-derive = { path = "game-ext-derive" }
+[workspace]
+members = [
+    "game-ext",
+    "game-ext-derive",
+]
+resolver = "2"

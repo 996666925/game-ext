@@ -139,6 +139,84 @@ pub fn derive_proxy(input: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
+/// Derive macro that generates string conversion for enums, returning `"EnumName::VariantName"`.
+///
+/// Generates:
+/// - `to_enum_string(&self) -> &'static str` — zero-allocation, returns static string
+/// - `impl Display` — enables `.to_string()` → `String` and `format!()` support
+///
+/// # Example
+///
+/// ```ignore
+/// #[derive(Enum)]
+/// enum A { B, C }
+///
+/// assert_eq!(A::B.to_enum_string(), "A::B");
+/// assert_eq!(A::C.to_string(), "A::C");
+/// ```
+#[proc_macro_derive(Enum)]
+pub fn derive_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let enum_name = &input.ident;
+
+    let variants = match &input.data {
+        Data::Enum(data) => &data.variants,
+        _ => panic!("Enum derive can only be applied to enums"),
+    };
+
+    let match_arms: Vec<_> = variants
+        .iter()
+        .map(|variant| {
+            let variant_ident = &variant.ident;
+            let full_str = format!("{}::{}", enum_name, variant_ident);
+            match &variant.fields {
+                syn::Fields::Named(fields) => {
+                    let field_names: Vec<_> = fields.named.iter().map(|f| &f.ident).collect();
+                    quote! { #enum_name::#variant_ident { #(#field_names),* } => #full_str }
+                }
+                syn::Fields::Unnamed(fields) => {
+                    let field_names: Vec<_> = (0..fields.unnamed.len()).map(|i| format_ident!("_{i}")).collect();
+                    quote! { #enum_name::#variant_ident(#(#field_names),*) => #full_str }
+                }
+                syn::Fields::Unit => {
+                    quote! { #enum_name::#variant_ident => #full_str }
+                }
+            }
+        })
+        .collect();
+
+    let expanded = quote! {
+        impl #enum_name {
+            /// Returns the string representation as `&'static str` in the form "EnumName::VariantName".
+            pub fn to_enum_string(&self) -> &'static str {
+                match self {
+                    #(#match_arms),*
+                }
+            }
+        }
+
+        impl ::std::fmt::Display for #enum_name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.to_enum_string())
+            }
+        }
+
+        impl ::std::convert::From<#enum_name> for String {
+            fn from(val: #enum_name) -> String {
+                val.to_enum_string().to_owned()
+            }
+        }
+
+        impl ::std::convert::From<#enum_name> for &'static str {
+            fn from(val: #enum_name) -> &'static str {
+                val.to_enum_string()
+            }
+        }
+    };
+
+    TokenStream::from(expanded)
+}
+
 #[proc_macro_attribute]
 pub fn godot_constants(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
